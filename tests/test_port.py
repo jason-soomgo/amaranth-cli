@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from amaranth_cli import groupware
 from amaranth_cli.calc import analyze, plan_today, summarize_weeks
 from amaranth_cli.model import IN_PROGRESS, LEAVE, EXCLUDED, NeedsRules, RawRow, Report, Summary
@@ -149,11 +151,14 @@ def test_today_arrival():
 
 def test_session_user():
     user = groupware.read_session_user(
-        '{"ucUserInfo":{"erpEmpSeq":"250000","compCd":"1000","loginId":"250000"},'
-        '"erpUserInfo":{"userCode":"250000","companyCode":"1000"}}')
-    assert user == ("250000", "1000")
+        '{"ucUserInfo":{"erpEmpSeq":"250000","compCd":"1000","loginId":"250000","connectIp":"10.0.0.1"},'
+        '"erpUserInfo":{"userCode":"250000","companyCode":"1000","deptCode":"D100"}}')
+    assert user == ("250000", "1000", "D100", "10.0.0.1")
     fallback = groupware.read_session_user('{"ucUserInfo":{},"erpUserInfo":{"userCode":"250001","companyCode":1000}}')
-    assert fallback == ("250001", "1000")
+    assert fallback == ("250001", "1000", "", "")
+    client_ip = groupware.read_session_user(
+        '{"ucUserInfo":{"erpEmpSeq":"1","compCd":"2","clientIp":"10.0.0.2"},"erpUserInfo":{"deptCode":"D"}}')
+    assert client_ip == ("1", "2", "D", "10.0.0.2")
     assert groupware.read_session_user('{"ucUserInfo":{"erpEmpSeq":""}}') is None
     assert groupware.read_session_user("null") is None
 
@@ -197,3 +202,33 @@ def test_weeks_group_monday_to_sunday():
     weeks = summarize_weeks(report.rows)
     assert [(week.start.isoformat(), week.work_days) for week in weeks] == [("2026-11-30", 1), ("2026-12-07", 2)]
     assert weeks[1].total_min == 2 * 480 and weeks[1].diff_min == 0
+
+
+SESSION = groupware.Session("tok", "key", "250000", "1000", "D100", "10.0.0.1")
+
+
+def test_commute_request():
+    assert groupware.commute_request(SESSION, "in") == {
+        "type": "WEB", "judgeData": {"empCd": "250000", "deptCd": "D100", "coCd": "1000", "attendFg": "1"},
+        "clientIp": "10.0.0.1"}
+    assert groupware.commute_request(SESSION, "out")["judgeData"]["attendFg"] == "4"
+    no_ip = groupware.Session("tok", "key", "250000", "1000", "D100", "")
+    assert "clientIp" not in groupware.commute_request(no_ip, "in")
+
+
+def test_web_commute_allowed():
+    assert groupware.read_web_commute_allowed(b'{"resultCode":0,"resultData":{"atApYn":"Y","webYn":"Y"}}')
+    assert not groupware.read_web_commute_allowed(b'{"resultCode":0,"resultData":{"atApYn":"Y","webYn":"N"}}')
+    assert not groupware.read_web_commute_allowed(b'{"resultCode":-1}')
+
+
+def test_today_record_and_commute_result():
+    today = date(2026, 12, 15)
+    body = b'{"resultCode":0,"resultData":{"comeTm":"202612150912","leaveTm":""}}'
+    assert groupware.read_today_record(body, today) == ("09:12", None)
+    assert groupware.read_commute_result(
+        b'{"resultCode":0,"resultData":{"comeTm":"202612150912","leaveTm":"202612151905"}}', today) == ("09:12", "19:05")
+    with pytest.raises(groupware.GroupwareError, match="이미"):
+        groupware.read_commute_result('{"resultCode":22021,"resultMsg":"이미 처리"}'.encode(), today)
+    with pytest.raises(groupware.GroupwareError, match="500"):
+        groupware.read_commute_result(b'{"resultCode":500}', today)

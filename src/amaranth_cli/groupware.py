@@ -20,6 +20,10 @@ from .model import RawRow
 ORIGIN = "https://gwa.soomgo.com"
 DETAIL_PATH = "/human/hrd0410/selectTab2"
 TODAY_PATH = "/human/common/judgeTimeManagement/getTodayComeLeaveInfo"
+CONFIRM_PATH = "/human/common/judgeTimeManagement/confirmApplicationStatus"
+COMMUTE_PATH = "/human/openapi/commute/register"
+ATTEND_FLAGS = {"in": "1", "out": "4"}  # 메인 화면 출퇴근 포틀릿의 attendFg (출근 1, 퇴근 4)
+ALREADY_PROCESSED = 22021  # 화면은 이 코드를 경고 메시지로만 보여 준다
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
 
 
@@ -40,6 +44,8 @@ class Session:
     sign_key: str
     emp_code: str
     company_code: str
+    dept_code: str
+    client_ip: str
 
 
 def sign(token: str, transaction_id: str, timestamp: str, path: str, sign_key: str) -> str:
@@ -71,8 +77,8 @@ def today_request(emp_code: str, company_code: str, today: date) -> dict[str, An
     return {"empCd": emp_code, "coCd": company_code, "workDt": today.strftime("%Y%m%d")}
 
 
-def read_session_user(user_info: str) -> tuple[str, str] | None:
-    """sessionStorage `userInfo` JSON 에서 (사번, 회사 코드)를 읽는다."""
+def read_session_user(user_info: str) -> tuple[str, str, str, str] | None:
+    """sessionStorage `userInfo` JSON 에서 (사번, 회사 코드, 부서 코드, 접속 IP)를 읽는다."""
     try:
         value = json.loads(user_info)
     except ValueError:
@@ -94,7 +100,7 @@ def read_session_user(user_info: str) -> tuple[str, str] | None:
     company = text("ucUserInfo", "compCd") or text("erpUserInfo", "companyCode")
     if not emp or not company:
         return None
-    return emp, company
+    return emp, company, text("erpUserInfo", "deptCode") or "", (text("ucUserInfo", "connectIp") or text("ucUserInfo", "clientIp") or "")
 
 
 def _parse_hhmm(value: str | None, label: str, field: str) -> int | None:
@@ -121,6 +127,58 @@ def read_today_arrival(body: bytes, today: date) -> int | None:
         return _parse_hhmm(come[8:], "", "")
     except GroupwareError:
         return None
+
+
+def read_today_record(body: bytes, today: date) -> tuple[str | None, str | None]:
+    """오늘 출근·퇴근 기록을 "HH:MM" 으로 읽는다. 기록이 없거나 다른 날이면 None."""
+    try:
+        response = json.loads(body)
+    except ValueError:
+        return None, None
+    data = (response.get("resultData") or {}) if response.get("resultCode") == 0 else {}
+    return _stamp(data.get("comeTm"), today), _stamp(data.get("leaveTm"), today)
+
+
+def _stamp(value: str | None, today: date) -> str | None:
+    text = (value or "").strip()
+    if len(text) != 12 or text[:8] != today.strftime("%Y%m%d"):
+        return None
+    return f"{text[8:10]}:{text[10:12]}"
+
+
+def judge_request(session: Session) -> dict[str, Any]:
+    return {"empCd": session.emp_code, "deptCd": session.dept_code, "coCd": session.company_code}
+
+
+def commute_request(session: Session, kind: str) -> dict[str, Any]:
+    body = {"type": "WEB", "judgeData": {**judge_request(session), "attendFg": ATTEND_FLAGS[kind]}}
+    if session.client_ip:  # 화면 코드는 ucUserInfo.connectIp 를 읽지만 로그인 정보엔 없어 대개 빠진 채 보낸다
+        body["clientIp"] = session.client_ip
+    return body
+
+
+def read_web_commute_allowed(body: bytes) -> bool:
+    """화면과 같이 근태 신청 사용(atApYn)과 웹 출퇴근(webYn)이 모두 Y 일 때만 허용한다."""
+    try:
+        response = json.loads(body)
+    except ValueError:
+        return False
+    data = response.get("resultData") or {}
+    return response.get("resultCode") == 0 and data.get("atApYn") == "Y" and data.get("webYn") == "Y"
+
+
+def read_commute_result(body: bytes, today: date) -> tuple[str | None, str | None]:
+    try:
+        response = json.loads(body)
+    except ValueError as error:
+        raise GroupwareError("출퇴근 응답을 읽을 수 없습니다") from error
+    code = response.get("resultCode")
+    if code == ALREADY_PROCESSED:
+        raise GroupwareError(response.get("resultMsg") or "이미 처리된 출퇴근입니다")
+    if code != 0:
+        raise GroupwareError(f"출퇴근 처리 실패 ({code}): {response.get('resultMsg') or ''}".rstrip())
+    data = response.get("resultData") or {}
+    return _stamp(data.get("comeTm"), today), _stamp(data.get("leaveTm"), today)
 
 
 def read_detail_rows(body: bytes) -> list[RawRow]:
@@ -190,6 +248,19 @@ def post(session: Session, path: str, body: dict[str, Any]) -> bytes:
 def fetch_detail(session: Session, month: date) -> list[RawRow]:
     start, end = month_range(month)
     return read_detail_rows(post(session, DETAIL_PATH, detail_request(session.emp_code, start, end)))
+
+
+def fetch_today_record(session: Session, today: date) -> tuple[str | None, str | None]:
+    return read_today_record(post(session, TODAY_PATH, today_request(session.emp_code, session.company_code, today)),
+                             today)
+
+
+def web_commute_allowed(session: Session) -> bool:
+    return read_web_commute_allowed(post(session, CONFIRM_PATH, judge_request(session)))
+
+
+def register_commute(session: Session, kind: str, today: date) -> tuple[str | None, str | None]:
+    return read_commute_result(post(session, COMMUTE_PATH, commute_request(session, kind)), today)
 
 
 def fetch_today_arrival(session: Session, today: date) -> int | None:

@@ -151,7 +151,7 @@ def _read_page_session(context, page) -> Session | None:
     user = read_session_user(user_info or "")
     if not user:
         return None
-    return Session(token=token, sign_key=sign_key, emp_code=user[0], company_code=user[1])
+    return Session(token, sign_key, *user)
 
 
 def _auto_fill(page, login_id: str, password: str) -> None:
@@ -166,7 +166,7 @@ def _auto_fill(page, login_id: str, password: str) -> None:
 
 def _browser_login(headless: bool, credentials: tuple[str, str] | None, timeout: int,
                    rejected_token: str | None) -> Session | None:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
     with sync_playwright() as playwright:
         browser = _launch(playwright, headless)
@@ -182,10 +182,15 @@ def _browser_login(headless: bool, credentials: tuple[str, str] | None, timeout:
                         return None
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
-                session = _read_page_session(context, page)
-                if session and session.token != rejected_token:
-                    return session
-                page.wait_for_timeout(1000)
+                if page.is_closed():  # 사용자가 로그인 창을 닫았다
+                    return None
+                try:
+                    session = _read_page_session(context, page)
+                    if session and session.token != rejected_token:
+                        return session
+                    page.wait_for_timeout(1000)
+                except PlaywrightError:
+                    return None
             return None
         finally:
             browser.close()

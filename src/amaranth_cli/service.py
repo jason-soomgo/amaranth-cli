@@ -172,6 +172,41 @@ def week_result(day_text: str | None = None, *, interactive: bool = True) -> Wee
     return WeekResult(start=start.isoformat(), end=end.isoformat(), report=report)
 
 
+@dataclass
+class PunchResult:
+    kind: str  # in | out
+    done: bool  # False 면 --dry-run 으로 확인만 했다
+    arrival: str | None
+    leave: str | None
+
+
+PUNCH_LABEL = {"in": "출근", "out": "퇴근"}
+
+
+def punch(kind: str, *, force: bool = False, dry_run: bool = False, interactive: bool = True) -> PunchResult:
+    """메인 화면 출퇴근 포틀릿과 같은 순서로 웹 출퇴근 허용을 확인하고 기록한다."""
+    today = now().date()
+
+    def call(session: Session) -> PunchResult:
+        if not session.dept_code:
+            raise ValueError("로그인 세션에 부서 코드가 없습니다. `amaranth login` 으로 다시 로그인하세요.")
+        if not groupware.web_commute_allowed(session):
+            raise ValueError("이 계정은 그룹웨어 웹 출퇴근이 허용되지 않았습니다.")
+        arrival, leave = groupware.fetch_today_record(session, today)
+        existing = arrival if kind == "in" else leave
+        if existing and not force:
+            raise ValueError(f"오늘 {PUNCH_LABEL[kind]} 기록({existing})이 이미 있습니다. "
+                             "다시 기록하려면 --force 를 붙이세요.")
+        if kind == "out" and not arrival and not force:
+            raise ValueError("오늘 출근 기록이 없습니다. 그래도 퇴근을 기록하려면 --force 를 붙이세요.")
+        if dry_run:
+            return PunchResult(kind, False, arrival, leave)
+        arrival, leave = groupware.register_commute(session, kind, today)
+        return PunchResult(kind, True, arrival, leave)
+
+    return with_session(call, interactive)
+
+
 def to_json(value) -> dict:
     def convert(item):
         if isinstance(item, date):
@@ -185,5 +220,5 @@ def to_json(value) -> dict:
     return convert(asdict(value))
 
 
-__all__ = ["DAY_MIN", "MonthResult", "RulesRequired", "TodayInfo", "WeekResult", "month_result",
+__all__ = ["DAY_MIN", "MonthResult", "PunchResult", "punch", "RulesRequired", "TodayInfo", "WeekResult", "month_result",
            "resolve_month", "to_json", "week_result", "with_session"]

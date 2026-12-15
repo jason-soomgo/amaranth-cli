@@ -62,6 +62,21 @@ def cmd_week(args) -> None:
         render.print_week(result)
 
 
+def cmd_punch(args) -> None:
+    from .service import PUNCH_LABEL, punch, to_json
+
+    result = punch(args.command, force=args.force, dry_run=args.dry_run, interactive=not args.no_login)
+    if args.json:
+        _print_json({"status": "ok", **to_json(result)})
+        return
+    label = PUNCH_LABEL[result.kind]
+    stamp = result.arrival if result.kind == "in" else result.leave
+    if result.done:
+        print(f"{label} 기록 완료: {stamp or '-'}  (오늘 출근 {result.arrival or '-'} · 퇴근 {result.leave or '-'})")
+    else:
+        print(f"{label} 가능 (--dry-run, 기록하지 않음)  오늘 출근 {result.arrival or '-'} · 퇴근 {result.leave or '-'}")
+
+
 def cmd_login(args) -> None:
     session = login(interactive=True, force_headed=args.headed)
     print(f"로그인했습니다 (사번 {session.emp_code}).")
@@ -88,6 +103,10 @@ def _dialog_password(login_id: str) -> str:
     return result.stdout.rstrip("\n")
 
 
+def _valid_password(password: str) -> bool:
+    return bool(password) and password.isprintable()
+
+
 def cmd_creds(args) -> None:
     if args.action == "set":
         interactive = sys.stdin.isatty()
@@ -96,12 +115,13 @@ def cmd_creds(args) -> None:
             raise ValueError("아이디를 인자로 주세요: amaranth creds set <아이디>")
         if args.password_stdin:
             password = sys.stdin.readline().rstrip("\n")
-        elif interactive:
-            password = getpass.getpass("비밀번호 (키체인에 저장): ")
         else:
-            password = _dialog_password(login_id)
-        if not login_id or not password:
-            raise ValueError("아이디와 비밀번호를 모두 입력하세요")
+            password = getpass.getpass("비밀번호 (키체인에 저장): ") if interactive else ""
+            # Claude Code `!` 같은 유사 터미널은 빈 값이나 키 입력 제어 문자열을 넘긴다
+            if not _valid_password(password):
+                password = _dialog_password(login_id)
+        if not _valid_password(password):
+            raise ValueError("비밀번호가 비었거나 제어 문자가 섞였습니다. 다시 입력하세요")
         save_credentials(login_id, password)
         print(f"자동 로그인 계정을 저장했습니다: {login_id}")
     elif args.action == "clear":
@@ -166,6 +186,12 @@ def build_parser() -> argparse.ArgumentParser:
     week.add_argument("date", nargs="?", metavar="YYYY-MM-DD", help="그 날짜가 속한 주 (기본: 이번 주)")
     week.set_defaults(func=cmd_week)
 
+    for name, label in (("in", "출근"), ("out", "퇴근")):
+        punch_parser = sub.add_parser(name, parents=[common], help=f"그룹웨어에 {label} 기록")
+        punch_parser.add_argument("--force", action="store_true", help=f"오늘 {label} 기록이 있어도 다시 기록")
+        punch_parser.add_argument("--dry-run", action="store_true", help="허용 여부와 오늘 기록만 확인하고 기록하지 않음")
+        punch_parser.set_defaults(func=cmd_punch)
+
     login_parser = sub.add_parser("login", help="그룹웨어 로그인")
     login_parser.add_argument("--headed", action="store_true", help="자동 로그인 없이 로그인 창을 바로 띄움")
     login_parser.set_defaults(func=cmd_login)
@@ -191,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"status", "month", "today", "week", "login", "logout", "creds", "rules"}
+    commands = {"status", "month", "today", "week", "in", "out", "login", "logout", "creds", "rules"}
     if not argv or (argv[0] not in commands and argv[0] not in ("-h", "--help", "--version")):
         argv.insert(0, "status")
     args = parser.parse_args(argv)
