@@ -6,7 +6,7 @@
 ## 설치
 
 ```sh
-pipx install --editable ./amaranth-cli     # amaranth 명령이 ~/.local/bin 에 생긴다
+pipx install --editable ./amaranth-cli     # amaranth 와 짧은 이름 am 이 ~/.local/bin 에 생긴다
 ```
 
 로그인 창은 설치된 Google Chrome 으로 띄운다. Chrome 이 없으면 `playwright install chromium` 을 한 번 실행한다.
