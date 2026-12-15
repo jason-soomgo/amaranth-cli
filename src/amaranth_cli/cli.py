@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import subprocess
 import sys
 
 from . import __version__
@@ -71,10 +72,34 @@ def cmd_logout(args) -> None:
     print("저장된 세션을 지웠습니다.")
 
 
+def _dialog_password(login_id: str) -> str:
+    """터미널 입력이 없을 때(Claude Code `!` 등) macOS 대화상자로 비밀번호를 받는다."""
+    if sys.platform != "darwin":
+        raise ValueError("터미널이 아니라 비밀번호를 입력받을 수 없습니다. --password-stdin 을 쓰세요")
+    script = (
+        f'display dialog "그룹웨어 비밀번호 ({login_id})\\n키체인에만 저장합니다." '
+        'default answer "" with hidden answer with title "amaranth-cli" '
+        'buttons {"취소", "저장"} default button "저장" cancel button "취소"\n'
+        "text returned of result"
+    )
+    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ValueError("비밀번호 입력을 취소했습니다")
+    return result.stdout.rstrip("\n")
+
+
 def cmd_creds(args) -> None:
     if args.action == "set":
-        login_id = args.login_id or input("그룹웨어 아이디: ").strip()
-        password = getpass.getpass("비밀번호 (키체인에 저장): ")
+        interactive = sys.stdin.isatty()
+        login_id = args.login_id or (input("그룹웨어 아이디: ").strip() if interactive else "")
+        if not login_id:
+            raise ValueError("아이디를 인자로 주세요: amaranth creds set <아이디>")
+        if args.password_stdin:
+            password = sys.stdin.readline().rstrip("\n")
+        elif interactive:
+            password = getpass.getpass("비밀번호 (키체인에 저장): ")
+        else:
+            password = _dialog_password(login_id)
         if not login_id or not password:
             raise ValueError("아이디와 비밀번호를 모두 입력하세요")
         save_credentials(login_id, password)
@@ -149,6 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     creds = sub.add_parser("creds", help="자동 로그인 계정 (비밀번호는 OS 키체인)")
     creds.add_argument("action", choices=["set", "clear", "show"])
     creds.add_argument("login_id", nargs="?")
+    creds.add_argument("--password-stdin", action="store_true", help="비밀번호를 표준 입력 한 줄로 받음")
     creds.set_defaults(func=cmd_creds)
 
     rules = sub.add_parser("rules", help="근태항목 처리 규칙")
@@ -192,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"오류: {error}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         return 130
     return 0
 
